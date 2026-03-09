@@ -133,6 +133,14 @@ def run_benchmark(dataset, algorithm, k: int = 10, batch_size: Optional[int] = 1
         print(
             f"    [VERBOSE] Query memory: ~{queries.nbytes / 1024**2:.2f} MB")
 
+    # Normalize queries BEFORE timing (for cosine metric)
+    # This ensures normalization time is not counted in query performance
+    if algorithm.metric == 'cosine':
+        if verbose:
+            print("  Normalizing queries for cosine similarity...")
+        norms = np.linalg.norm(queries, axis=1, keepdims=True)
+        queries = queries / (norms + 1e-10)
+
     # Warmup
     print(f"  Warming up ({warmup_runs} runs)...")
     warmup_batch_size = batch_size if use_batching else n_queries
@@ -227,6 +235,11 @@ def run_benchmark(dataset, algorithm, k: int = 10, batch_size: Optional[int] = 1
             f"    [VERBOSE] Measuring recall@{k} on {n_recall_queries:,} queries...")
     recall_queries = dataset.test[:n_recall_queries]
     recall_gt = dataset.neighbors[:n_recall_queries]
+
+    # Normalize recall queries for cosine metric (before timing)
+    if algorithm.metric == 'cosine':
+        norms = np.linalg.norm(recall_queries, axis=1, keepdims=True)
+        recall_queries = recall_queries / (norms + 1e-10)
 
     # For recall, use single queries
     indices, _ = algorithm.query(recall_queries, k)

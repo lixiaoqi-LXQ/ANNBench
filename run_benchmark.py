@@ -1,94 +1,20 @@
 """
 Main benchmark runner for ANN algorithms.
 """
-from typing import Optional
-from utils.runner import run_benchmark, BenchmarkResult
-from algorithms.cuvs_base import CuvsCagra, CuvsIVFFlat
-from algorithms.faiss_base import FaissHNSW, FaissIVFFlat, FaissIVFPQ
 from datasets import HDF5Dataset, FBinDataset
+from utils.config import (
+    load_config, resolve_algorithm_class,
+    get_dataset_specific_test_params, infer_metric_from_path
+)
+from utils.runner import run_benchmark, BenchmarkResult
 import sys
 import os
 import argparse
 from pathlib import Path
+from typing import Optional, Dict, Any
 
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent))
-
-
-# Algorithm configurations with parameter sweeps
-# Each algorithm config includes instances and their corresponding query_params
-ALGORITHM_CONFIGS = {
-    'faiss-hnsw': {
-        'name': 'faiss-hnsw',
-        'class': FaissHNSW,
-        'instances': [
-            lambda metric, verbose: FaissHNSW(
-                metric=metric, M=32, efConstruction=200, verbose=verbose),
-            # lambda metric, verbose: FaissHNSW(metric=metric, M=32, efConstruction=400, verbose=verbose),
-        ],
-        'query_params': [
-            {'ef': 2}, {'ef': 5}, {'ef': 8}, {'ef': 12},
-        ],
-    },
-    'faiss-ivfflat': {
-        'name': 'faiss-ivfflat',
-        'class': FaissIVFFlat,
-        'instances': [
-            lambda metric, verbose: FaissIVFFlat(
-                metric=metric, nlist=10000, verbose=verbose),
-            # lambda metric, verbose: FaissIVFFlat(metric=metric, nlist=200, verbose=verbose),
-            # lambda metric, verbose: FaissIVFFlat(metric=metric, nlist=400, verbose=verbose),
-        ],
-        'query_params': [
-            {'nprobe': 1}, {'nprobe': 2}, {'nprobe': 4}, {
-                'nprobe': 8}
-        ],
-    },
-    'faiss-ivfpq': {
-        'name': 'faiss-ivfpq',
-        'class': FaissIVFPQ,
-        'instances': [
-            lambda metric, verbose: FaissIVFPQ(
-                metric=metric, nlist=10000, M=960, nbits=8, verbose=verbose),
-            # lambda metric, verbose: FaissIVFPQ(metric=metric, nlist=200, M=16, nbits=8, verbose=verbose),
-            # lambda metric, verbose: FaissIVFPQ(metric=metric, nlist=200, M=8, nbits=8, verbose=verbose),
-        ],
-        'query_params': [
-            {'nprobe': 1}, {'nprobe': 2}, {'nprobe': 4}, {
-                'nprobe': 8}, {'nprobe': 16}
-        ],
-    },
-    'cuvs-cagra': {
-        'name': 'cuvs-cagra',
-        'class': CuvsCagra,
-        'instances': [
-            lambda metric, verbose: CuvsCagra(
-                metric=metric, graph_degree=32, verbose=verbose),
-        ],
-        'query_params': [
-            {'itopk_size': 2}, {'itopk_size': 4}, {'itopk_size': 8},
-            {'itopk_size': 10}, {'itopk_size': 12}, {
-                'itopk_size': 14}, {'itopk_size': 16}
-        ],
-    },
-    'cuvs-ivfflat': {
-        'name': 'cuvs-ivfflat',
-        'class': CuvsIVFFlat,
-        'instances': [
-            lambda metric, verbose: CuvsIVFFlat(
-                metric=metric, nlist=10000, verbose=verbose),
-        ],
-        'query_params': [
-            {'nprobe': 1}, {'nprobe': 2}, {'nprobe': 4}, {
-                'nprobe': 8}, {'nprobe': 16}
-        ],
-    },
-}
-
-
-def get_index_filename(dataset_name: str, algo_key: str, algo_params: str) -> str:
-    """Generate index filename based on dataset and build parameters."""
-    return f"{dataset_name}_{algo_key}_{algo_params}.bin"
 
 
 def get_dataset(dataset_path: str):
@@ -114,33 +40,132 @@ def get_dataset(dataset_path: str):
         )
 
 
-def run_single_benchmark(dataset_path: str, algorithm, algo_key: str,
-                         query_params: dict, k: int = 10,
-                         batch_size: Optional[int] = None,
-                         n_queries_target: int = 1_000_000, output_dir: str = 'data/raw',
-                         index_dir: str = 'data/index',
-                         verbose: bool = False):
-    """Run a single benchmark configuration."""
+def build_params_to_string(build_params: Dict[str, Any]) -> str:
+    """
+    Convert build params dictionary to a compact string for filenames.
+
+    Args:
+        build_params: Dictionary of build parameters
+
+    Returns:
+        String representation like "M32_efCon200_nlist10000"
+    """
+    if not build_params:
+        return "default"
+
+    param_map = {
+        'M': 'M',
+        'efConstruction': 'efCon',
+        'nlist': 'nlist',
+        'nbits': 'bits',
+        'graph_degree': 'deg',
+        'bbs': 'bbs',
+        'intermediate_graph_degree': 'intdeg',
+    }
+
+    parts = []
+    for key, value in sorted(build_params.items()):
+        short_key = param_map.get(key, key)
+        parts.append(f"{short_key}{value}")
+
+    return '_'.join(parts)
+
+
+def query_params_to_string(query_params: Dict[str, Any]) -> str:
+    """
+    Convert query params dictionary to a compact string for filenames.
+
+    Args:
+        query_params: Dictionary of query parameters
+
+    Returns:
+        String representation like "ef=2_nprobe=1"
+    """
+    if not query_params:
+        return "default"
+
+    parts = []
+    for key, value in sorted(query_params.items()):
+        parts.append(f"{key}={value}")
+    return '_'.join(parts)
+
+
+def get_index_filename(dataset_name: str, algo_name: str,
+                       build_params_str: str) -> str:
+    """
+    Generate index filename based on dataset, algorithm name, and build parameters.
+
+    Args:
+        dataset_name: Name of dataset
+        algo_name: Name of algorithm (e.g., 'faiss-hnsw')
+        build_params_str: String representation of build params
+
+    Returns:
+        Index filename like "dataset_algo_M32_efCon200.bin"
+    """
+    return f"{dataset_name}_{algo_name}_{build_params_str}.bin"
+
+
+def get_result_filename(dataset_name: str, algo_name: str,
+                        build_params_str: str, query_params_str: str,
+                        k: int, batch_size: Optional[int]) -> str:
+    """
+    Generate result filename including build_params to avoid conflicts.
+
+    Args:
+        dataset_name: Name of dataset
+        algo_name: Name of algorithm
+        build_params_str: String representation of build params
+        query_params_str: String representation of query params
+        k: Number of neighbors
+        batch_size: Batch size (None means all queries at once)
+
+    Returns:
+        Result filename like "dataset_algo_M32_efCon200_ef=2_k10_batchall.json"
+    """
+    batch_str = 'all' if batch_size is None else str(batch_size)
+    return f"{dataset_name}_{algo_name}_{build_params_str}_{query_params_str}_k{k}_batch{batch_str}.json"
+
+
+def run_single_benchmark(dataset_path: str, algorithm, algo_name: str,
+                         build_params: Dict[str, Any], query_params: Dict[str, Any],
+                         k: int, batch_size: Optional[int],
+                         n_queries_target: int, output_dir: str, index_dir: str,
+                         verbose: bool, warmup_runs: int) -> Optional[BenchmarkResult]:
+    """
+    Run a single benchmark configuration.
+
+    Args:
+        dataset_path: Path to dataset
+        algorithm: Algorithm instance
+        algo_name: Algorithm name for file naming
+        build_params: Build parameters used
+        query_params: Query parameters to test
+        k: Number of neighbors to retrieve
+        batch_size: Batch size for queries
+        n_queries_target: Target number of queries for QPS measurement
+        output_dir: Directory for result JSON files
+        index_dir: Directory for index files
+        verbose: Enable verbose output
+        warmup_runs: Number of warmup runs
+
+    Returns:
+        BenchmarkResult or None if error occurred
+    """
     try:
         dataset = get_dataset(dataset_path)
         dataset_name = os.path.basename(dataset_path)
 
-        # Build parameters from the algorithm instance
-        build_params = []
-        if hasattr(algorithm, 'M'):
-            build_params.append(f"M{algorithm.M}")
-        if hasattr(algorithm, 'efConstruction'):
-            build_params.append(f"efCon{algorithm.efConstruction}")
-        if hasattr(algorithm, 'nlist'):
-            build_params.append(f"nlist{algorithm.nlist}")
-        if hasattr(algorithm, 'graph_degree'):
-            build_params.append(f"deg{algorithm.graph_degree}")
-        if hasattr(algorithm, 'M') and hasattr(algorithm, 'nbits'):
-            build_params.append(f"M{algorithm.M}_bits{algorithm.nbits}")
+        # Get metric from dataset (or infer)
+        metric = dataset.metric()
 
-        build_params_str = '_'.join(build_params)
+        # Generate strings for file naming
+        build_params_str = build_params_to_string(build_params)
+        query_params_str = query_params_to_string(query_params)
+
         index_filename = get_index_filename(
-            dataset_name, algo_key, build_params_str)
+            dataset_name, algo_name, build_params_str
+        )
         index_path = os.path.join(index_dir, index_filename)
 
         # Check if index exists and load it
@@ -162,17 +187,19 @@ def run_single_benchmark(dataset_path: str, algorithm, algo_key: str,
             k=k,
             batch_size=batch_size,
             n_queries_target=n_queries_target,
+            warmup_runs=warmup_runs,
             verbose=verbose
         )
 
-        params_str = '_'.join(f"{k}={v}" for k, v in query_params.items())
-        batch_str = 'all' if batch_size is None else str(batch_size)
-        output_filename = f"{dataset_name}_{algo_key}_{params_str}_k{k}_batch{batch_str}.json"
+        output_filename = get_result_filename(
+            dataset_name, algo_name, build_params_str,
+            query_params_str, k, batch_size
+        )
         output_path = os.path.join(output_dir, output_filename)
         result.save(output_path)
 
-        print(
-            f"    Recall: {result.recall:.4f}, QPS: {result.qps:.2f}, Latency: {result.latency_ms:.2f}ms")
+        print(f"    Recall: {result.recall:.4f}, QPS: {result.qps:.2f}, "
+              f"Latency: {result.latency_ms:.2f}ms")
         dataset.cleanup()
         return result
 
@@ -184,117 +211,117 @@ def run_single_benchmark(dataset_path: str, algorithm, algo_key: str,
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Run ANN benchmarks')
-    parser.add_argument('--dataset', type=str,
-                        help='Path to dataset file or directory')
-    parser.add_argument('--dataset-dir', type=str, default='/data/datasets',
-                        help='Directory containing datasets')
-    parser.add_argument('--algorithms', type=str, nargs='+', default=['faiss-hnsw'],
-                        help='Algorithms to test (e.g., faiss-hnsw cuvs-cagra faiss-ivfflat)')
-    parser.add_argument('--metric', type=str, default=None,
-                        choices=['euclidean', 'cosine', 'inner_product'],
-                        help='Distance metric (default: inferred from dataset)')
-    parser.add_argument('--k', type=int, default=10,
-                        help='Number of neighbors to retrieve')
-    parser.add_argument('--batch-size', type=int, default=None,
-                        help='Batch size (default: None for all queries at once, specify positive int to enable batching)')
-    parser.add_argument('--n-queries', type=int, default=10_000_000,
-                        help='Target number of queries for QPS measurement')
-    parser.add_argument('--output-dir', type=str, default='data',
-                        help='Output directory for results')
-    parser.add_argument('--verbose', action='store_true',
-                        help='Enable verbose output')
+    parser = argparse.ArgumentParser(
+        description='Run ANN benchmarks from YAML configuration'
+    )
+    parser.add_argument(
+        '--config', '-c', type=str, required=True,
+        help='Path to YAML configuration file'
+    )
+    parser.add_argument(
+        '--filter-algorithms', type=str, nargs='+',
+        help='Filter algorithms by name (e.g., faiss-hnsw cuvs-cagra)'
+    )
+    parser.add_argument(
+        '--filter-datasets', type=str, nargs='+',
+        help='Filter datasets by name'
+    )
+    parser.add_argument(
+        '--verbose', '-v', action='store_true',
+        help='Enable verbose output'
+    )
     args = parser.parse_args()
 
-    # Determine metric - use provided metric or infer from dataset
-    metric = args.metric
-    if not metric and args.dataset:
-        dataset_name_lower = args.dataset.lower()
-        if 'euclidean' in dataset_name_lower:
-            metric = 'euclidean'
-        elif 'cosine' in dataset_name_lower:
-            metric = 'cosine'
-        elif 'inner' in dataset_name_lower or 'ip' in dataset_name_lower:
-            metric = 'inner_product'
-        else:
-            metric = 'euclidean'
+    # Load configuration
+    config = load_config(args.config)
 
-    # Set output directories
-    output_dir = args.output_dir
-    raw_dir = os.path.join(output_dir, 'raw')
-    index_dir = os.path.join(output_dir, 'index')
+    # Apply filters if specified
+    if args.filter_algorithms:
+        config.algorithms = [
+            a for a in config.algorithms
+            if a.name in args.filter_algorithms
+        ]
+    if args.filter_datasets:
+        config.datasets = [
+            d for d in config.datasets
+            if d.name in args.filter_datasets
+        ]
+
+    # Create output directories
+    raw_dir = os.path.join(config.output.base_dir, config.output.raw_dir)
+    index_dir = os.path.join(config.output.base_dir, config.output.index_dir)
     os.makedirs(raw_dir, exist_ok=True)
     os.makedirs(index_dir, exist_ok=True)
 
-    # Determine datasets
-    if args.dataset:
-        dataset_paths = [args.dataset]
-    else:
-        dataset_dir = Path(args.dataset_dir)
-        dataset_paths = [str(p) for p in dataset_dir.glob('*.hdf5')]
-
-    if not dataset_paths:
-        print(f"No datasets found in {args.dataset_dir}")
-        return
-
+    # Print summary
     print("=" * 60)
     print("ANN Benchmark Runner")
     print("=" * 60)
-    print(f"Datasets: {len(dataset_paths)}")
-    print(f"Algorithms: {args.algorithms}")
-    print(f"Metric: {metric}")
+    print(f"Datasets: {len(config.datasets)}")
+    print(f"Algorithms: {len(config.algorithms)}")
     print(f"Output: {raw_dir}")
     print(f"Index dir: {index_dir}")
-    batch_info = f"batch_size={args.batch_size}" if args.batch_size else "batch_size=all_queries"
-    print(f"Queries: {args.n_queries:,}, k={args.k}, {batch_info}")
+    batch_info = (f"batch_size={config.test_params.batch_size}"
+                  if config.test_params.batch_size else "batch_size=all_queries")
+    print(f"Queries: {config.test_params.n_queries_target:,}, "
+          f"k={config.test_params.k}, {batch_info}")
     print("=" * 60)
 
     all_results = []
 
-    for dataset_path in dataset_paths:
-        dataset_name = os.path.basename(dataset_path)
-        print(f"\nDataset: {dataset_name}")
+    for dataset_config in config.datasets:
+        print(f"\nDataset: {dataset_config.name}")
+        dataset_path = dataset_config.path
 
-        # Infer metric from each dataset if not specified
-        dataset_metric = metric
-        if not dataset_metric:
-            dataset_name_lower = dataset_name.lower()
-            if 'euclidean' in dataset_name_lower:
-                dataset_metric = 'euclidean'
-            elif 'cosine' in dataset_name_lower:
-                dataset_metric = 'cosine'
-            elif 'inner' in dataset_name_lower or 'ip' in dataset_name_lower:
-                dataset_metric = 'inner_product'
+        # Get test params for this dataset
+        test_params = get_dataset_specific_test_params(config, dataset_config)
+
+        for algo_config in config.algorithms:
+            algo_name = algo_config.name
+            print(f"\n  {algo_name}:")
+
+            # Resolve algorithm class (use name if class_name not specified)
+            class_identifier = algo_config.class_name if algo_config.class_name else algo_config.name
+            AlgoClass = resolve_algorithm_class(class_identifier)
+
+            # Get metric for this dataset
+            if dataset_config.metric is None:
+                metric = infer_metric_from_path(dataset_path)
             else:
-                dataset_metric = 'euclidean'
+                metric = dataset_config.metric
 
-        for algo_key in args.algorithms:
-            if algo_key not in ALGORITHM_CONFIGS:
-                print(f"  Unknown algorithm: {algo_key}")
-                continue
+            # Iterate over build configurations
+            for build_params in algo_config.builds:
+                # Create algorithm instance with build params
+                algorithm = AlgoClass(
+                    metric=metric, verbose=args.verbose, **build_params)
 
-            config = ALGORITHM_CONFIGS[algo_key]
-            display_name = config['name']
-            print(f"\n  {display_name}:")
-
-            for algo_creator in config['instances']:
-                algo = algo_creator(dataset_metric, args.verbose)
-                for query_params in config['query_params']:
+                # Print build params info
+                if build_params:
                     params_str = ', '.join(
-                        f"{k}={v}" for k, v in query_params.items())
-                    print(f"    {params_str}...")
+                        f"{k}={v}" for k, v in build_params.items())
+                    print(f"    Build params: {params_str}")
+
+                # Iterate over query parameters
+                for query_params in algo_config.query_params:
+                    qparams_str = ', '.join(
+                        f"{k}={v}" for k, v in query_params.items()
+                    )
+                    print(f"    Query: {qparams_str}...")
 
                     result = run_single_benchmark(
                         dataset_path=dataset_path,
-                        algorithm=algo,
-                        algo_key=algo_key,
+                        algorithm=algorithm,
+                        algo_name=algo_name,
+                        build_params=build_params,
                         query_params=query_params,
-                        k=args.k,
-                        batch_size=args.batch_size,
-                        n_queries_target=args.n_queries,
+                        k=test_params.k,
+                        batch_size=test_params.batch_size,
+                        n_queries_target=test_params.n_queries_target,
                         output_dir=raw_dir,
                         index_dir=index_dir,
-                        verbose=args.verbose
+                        verbose=args.verbose,
+                        warmup_runs=test_params.warmup_runs
                     )
                     print(f"{'-' * 60}\n")
                     if result:

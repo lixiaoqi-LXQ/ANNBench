@@ -53,49 +53,15 @@ class HDF5Dataset(BaseDataset):
         f = self._open_file()
         return f['neighbors'].shape[1]
 
-    def _normalize_if_needed(self, data: np.ndarray, metric: str) -> np.ndarray:
-        """
-        Normalize data if needed to prevent overflow in GPU operations.
-
-        For euclidean metric: check data range and normalize if values are too large.
-        For cosine and inner_product metrics: no normalization here (handled by algorithms).
-
-        Args:
-            data: Input data array
-            metric: Distance metric being used
-
-        Returns:
-            Normalized or original data as float32
-        """
-        data = data.astype('float32')
-
-        # For cosine and inner_product, algorithms will handle normalization
-        if metric in ('cosine', 'inner_product'):
-            return data
-
-        # For euclidean, check if data range is too large
-        # Large values can cause overflow in distance calculations
-        max_val = np.abs(data).max()
-        if max_val > 1e6:
-            # Normalize to prevent overflow
-            # Note: this scales all distances by 1/max_val^2 for euclidean
-            # The relative ordering of neighbors is preserved
-            print(f"    Normalizing data (max value: {max_val:.2e}) to prevent overflow")
-            data = data / (max_val + 1e-10)
-
-        return data
-
     def _load_train(self) -> np.ndarray:
         """Load training vectors from the dataset."""
         f = self._open_file()
-        data = np.array(f['train'][:])
-        return self._normalize_if_needed(data, self.metric())
+        return np.array(f['train'][:]).astype('float32')
 
     def _load_test(self) -> np.ndarray:
         """Load test vectors from the dataset."""
         f = self._open_file()
-        data = np.array(f['test'][:])
-        return self._normalize_if_needed(data, self.metric())
+        return np.array(f['test'][:]).astype('float32')
 
     def _load_neighbors(self) -> np.ndarray:
         """Load ground truth neighbors from the dataset."""

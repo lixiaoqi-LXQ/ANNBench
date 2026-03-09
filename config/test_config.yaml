@@ -1,0 +1,25 @@
+# Test configuration for small-scale benchmarking
+# Used for quick validation of changes
+
+test_params:
+  k: 10
+  n_queries_target: 100
+  batch_size: null
+  warmup_runs: 1
+
+output:
+  base_dir: data
+  raw_dir: raw
+  index_dir: index
+
+datasets:
+  - name: sift-128-normal
+    path: "/data/datasets/sift-128-normal"
+
+algorithms:
+  - name: faiss-hnsw
+    build_params:
+      - {M: 32, efConstruction: 200}
+    query_params:
+      - {ef: 1}
+      - {ef: 2}

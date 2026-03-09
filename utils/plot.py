@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import json
 import os
+import argparse
 from pathlib import Path
 from typing import List, Dict, Tuple, Any
 
@@ -212,27 +213,58 @@ def plot_all(results: List[Dict[str, Any]], output_dir: str = 'figures'):
 
         ax.scatter(recalls, qps, label=label, s=50, alpha=0.6, color=color, marker=marker)
 
-    ax.set_xlabel('Recall@10')
-    ax.set_ylabel('QPS (Queries per Second)')
-    ax.set_title('Recall vs QPS - All Datasets')
-    # ax.set_xscale('logit')
-    # ax.set_yscale('log')
-    ax.legend()
-    ax.grid(True, alpha=0.3)
+        ax.set_xlabel('Recall@10')
+        ax.set_ylabel('QPS (Queries per Second)')
+        ax.set_title('Recall vs QPS - All Datasets')
+        # ax.set_xscale('logit')
+        # ax.set_yscale('log')
+        ax.legend()
+        ax.grid(True, alpha=0.3)
 
-    os.makedirs(output_dir, exist_ok=True)
-    output_path = os.path.join(output_dir, 'all_datasets_recall_qps.png')
-    plt.tight_layout()
-    plt.savefig(output_path, dpi=150)
-    plt.close()
-    print(f"\n  Saved combined plot: {output_path}")
+        os.makedirs(output_dir, exist_ok=True)
+        output_path = os.path.join(output_dir, 'all_datasets_recall_qps.png')
+        plt.tight_layout()
+        plt.savefig(output_path, dpi=150)
+        plt.close()
+        print(f"\n  Saved combined plot: {output_path}")
 
 
 if __name__ == '__main__':
-    # When run directly, plot results from data/raw
-    script_dir = Path(__file__).parent.parent
-    raw_dir = script_dir / 'data' / 'raw'
-    figures_dir = script_dir / 'data' / 'figures'
+    # Parse command line arguments
+    parser = argparse.ArgumentParser(
+        description='Generate plots from ANN benchmark results'
+    )
+    parser.add_argument(
+        '--raw-dir', '-r', type=str, default=None,
+        help='Path to raw results directory (default: ./data/raw)'
+    )
+    parser.add_argument(
+        '--output-dir', '-o', type=str, default=None,
+        help='Path to output directory for plots (default: ./data/figures)'
+    )
+    parser.add_argument(
+        '--script-dir', '-s', type=str, default=None,
+        help='Path to script directory (for resolving relative paths)'
+    )
+    args = parser.parse_args()
+
+    # Determine directories
+    if args.script_dir:
+        script_dir = Path(args.script_dir)
+    else:
+        script_dir = Path(__file__).parent
+
+    if args.raw_dir:
+        raw_dir = Path(args.raw_dir)
+    else:
+        # Default to ../data/raw from utils directory
+        raw_dir = script_dir / '../data' / 'raw'
+
+    if args.output_dir:
+        figures_dir = Path(args.output_dir)
+    else:
+        # Default to ../data/figures from utils directory
+        figures_dir = script_dir / '../data' / 'figures'
 
     print(f"Loading results from {raw_dir}...")
     results = load_results(str(raw_dir))

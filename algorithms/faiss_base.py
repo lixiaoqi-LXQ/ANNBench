@@ -54,9 +54,8 @@ class FaissIndex(BaseANN):
 
         queries = queries.astype('float32')
 
-        # Normalize for cosine similarity
-        if self.metric == 'cosine':
-            faiss.normalize_L2(queries)
+        # Normalization is now handled in runner.py before timing
+        # to ensure normalization time is not counted in query performance
 
         D, I = self._index.search(queries, k)
 

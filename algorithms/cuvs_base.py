@@ -108,10 +108,8 @@ class CuvsCagra(BaseANN):
 
         queries = queries.astype('float32')
 
-        # For cosine, normalize queries
-        if self.metric == 'cosine':
-            norms = np.linalg.norm(queries, axis=1, keepdims=True)
-            queries = queries / (norms + 1e-10)
+        # Normalization is now handled in runner.py before timing
+        # to ensure normalization time is not counted in query performance
 
         from cuvs.neighbors import cagra
         import cupy as cp
@@ -270,15 +268,13 @@ class CuvsIVFFlat(BaseANN):
             raise RuntimeError("Index not built. Call fit() first.")
 
         if self.verbose:
-            print(f"    [VERBOSE] CAGRA query: {queries.shape[0]} queries, k={k}")
-            print(f"    [VERBOSE] Search params: itopk_size={self.itopk_size}, search_width={self.search_width}, algo={self.algo}")
+            print(f"    [VERBOSE] IVF query: {queries.shape[0]} queries, k={k}")
+            print(f"    [VERBOSE] Search params: nprobe={self.nprobe}")
 
         queries = queries.astype('float32')
 
-        # For cosine, normalize queries
-        if self.metric == 'cosine':
-            norms = np.linalg.norm(queries, axis=1, keepdims=True)
-            queries = queries / (norms + 1e-10)
+        # Normalization is now handled in runner.py before timing
+        # to ensure normalization time is not counted in query performance
 
         from cuvs.neighbors import ivf_flat
         import cupy as cp
